@@ -5,25 +5,9 @@
 #  - 객체가 남아 있는 버킷은 destroy 되지 않는다.
 # ─────────────────────────────────────────────────────────────
 
-buckets:
-  EC-PRD-CONNECTOR-SYSLOG-TO-BUCKET-01:
-    compartment: E-COMMERCE
-  EC-DEV-CONNECTOR-SYSLOG-TO-BUCKET-01:
-    compartment: E-COMMERCE
-  ERP-PRD-CONNECTOR-SYSLOG-TO-BUCKET-01:
-    compartment: ERP
-  ERP-DEV-CONNECTOR-SYSLOG-TO-BUCKET-01:
-    compartment: ERP
-
-  MGMT-CONNECTOR-SYSLOG-TO-BUCKET-01:
-    compartment: MGMT
-  MGMT-BUCKET-AUDIT-LOG-01:
-    compartment: MGMT
-  MGMT-BUCKET-SERVICE-LOG-01:
-    compartment: MGMT
-
-  # 옵션 예시
+buckets: {}
+  # 옵션 예시 (쓸 때는 위의 {} 를 지운다)
   # SAMPLE-BUCKET:
-  #   compartment: MGMT
+  #   compartment: shared
   #   storage_tier: Standard     # Standard | Archive
   #   versioning: true           # 기본 false

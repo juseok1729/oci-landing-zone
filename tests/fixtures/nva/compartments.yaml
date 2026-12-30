@@ -1,0 +1,23 @@
+# ─────────────────────────────────────────────────────────────
+# Compartments
+#  - 키(HUB_COMP 등)가 곧 OCI compartment 이름이다.
+#  - 다른 YAML 파일에서는 이 키 이름으로 compartment를 가리킨다.
+#  - 이미 있는 compartment를 쓰려면 ocid만 적는다 (생성하지 않고 참조만).
+# ─────────────────────────────────────────────────────────────
+
+# 상위 compartment OCID. 비워두면 tenancy(root) 바로 아래에 생성.
+parent_ocid: ""
+
+compartments:
+  HUB:
+    description: "허브(DMZ) - FortiGate(FW), WAPPLES(WAF), DRG"
+  E-COMMERCE:
+    description: "이커머스"
+  ERP:
+    description: "ERP"
+  MGMT:
+    description: "관리"
+
+  # 예) 고객사가 미리 만들어 둔 compartment를 참조만 할 때
+  # SHARED_COMP:
+  #   ocid: ocid1.compartment.oc1..aaaaexample

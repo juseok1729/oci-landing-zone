@@ -17,7 +17,7 @@ override_data {
   target = data.terraform_remote_state.iam
   values = {
     outputs = {
-      compartment_ids = { for k, _ in yamldecode(file("../../config/compartments.yaml")).compartments : k => "ocid1.compartment.oc1..${lower(k)}" }
+      compartment_ids = { for k, _ in yamldecode(file("../../tests/fixtures/nva/compartments.yaml")).compartments : k => "ocid1.compartment.oc1..${lower(k)}" }
     }
   }
 }
@@ -27,7 +27,7 @@ override_data {
   values = {
     outputs = {
       vcn_ids    = { MGMT_VCN = "ocid1.vcn.oc1..mgmt" }
-      subnet_ids = { for k, _ in values(yamldecode(file("../../config/vcns/mgmt.yaml")))[0].subnets : k => "ocid1.subnet.oc1..${lower(k)}" }
+      subnet_ids = { for k, _ in values(yamldecode(file("../../tests/fixtures/nva/vcns/mgmt.yaml")))[0].subnets : k => "ocid1.subnet.oc1..${lower(k)}" }
     }
   }
 }
@@ -50,6 +50,7 @@ variables {
   tenancy_ocid    = "ocid1.tenancy.oc1..mock"
   state_bucket    = "mock"
   state_namespace = "mock"
+  config_dir      = "../../tests/fixtures/nva" # NVA 가 있는 hub-spoke 설계
 }
 
 run "design_config_applies" {

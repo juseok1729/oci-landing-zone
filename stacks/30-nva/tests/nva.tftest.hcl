@@ -11,14 +11,14 @@ mock_provider "oci" {
   }
 }
 
-# 00-iam, 10-hub state 대신: config 의 compartment, hub subnet 이름 그대로 (+ tests/fixtures 전용 TEST_COMP)
+# 00-iam, 10-hub state 대신: fixtures/nva 의 compartment, hub subnet 이름 그대로 (+ tests/fixtures 전용 TEST_COMP)
 override_data {
   target = data.terraform_remote_state.iam
   values = {
     outputs = {
       compartment_ids = merge(
         { TEST_COMP = "ocid1.compartment.oc1..test" },
-        { for k, _ in yamldecode(file("../../config/compartments.yaml")).compartments : k => "ocid1.compartment.oc1..${lower(k)}" }
+        { for k, _ in yamldecode(file("../../tests/fixtures/nva/compartments.yaml")).compartments : k => "ocid1.compartment.oc1..${lower(k)}" }
       )
     }
   }
@@ -28,7 +28,7 @@ override_data {
   target = data.terraform_remote_state.hub
   values = {
     outputs = {
-      subnet_ids = { for k, _ in values(yamldecode(file("../../config/vcns/hub.yaml")))[0].subnets : k => "ocid1.subnet.oc1..${lower(k)}" }
+      subnet_ids = { for k, _ in values(yamldecode(file("../../tests/fixtures/nva/vcns/hub.yaml")))[0].subnets : k => "ocid1.subnet.oc1..${lower(k)}" }
     }
   }
 }
@@ -37,13 +37,14 @@ variables {
   tenancy_ocid    = "ocid1.tenancy.oc1..mock"
   state_bucket    = "mock"
   state_namespace = "mock"
+  config_dir      = "../../tests/fixtures/nva" # NVA 가 있는 hub-spoke 설계
 }
 
 run "design_config_applies" {
   command = apply
 
   assert {
-    condition     = length(output.nva_ids) == length(yamldecode(file("../../config/nvas.yaml")).nvas)
+    condition     = length(output.nva_ids) == length(yamldecode(file("../../tests/fixtures/nva/nvas.yaml")).nvas)
     error_message = "nvas.yaml 의 NVA 가 모두 만들어져야 합니다."
   }
   assert {

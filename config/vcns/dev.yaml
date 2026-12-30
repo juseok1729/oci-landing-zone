@@ -1,0 +1,5 @@
+dev-vcn:
+  compartment: nonprod
+  cidrs: [10.30.0.0/16]
+  dns_label: dev
+  # shared-vcn 과 통신할 때 drg_attachment 와 route rule 을 추가한다 (지금 경로에는 필요 없다)

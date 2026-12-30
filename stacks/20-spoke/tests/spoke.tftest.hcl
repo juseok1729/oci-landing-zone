@@ -16,9 +16,10 @@ override_data {
   target = data.terraform_remote_state.iam
   values = {
     outputs = {
-      # config/compartments.yaml 의 이름 그대로 (+ tests/fixtures 전용 TEST_COMP). compartment 를 바꿔도 테스트는 안 고친다
+      # fixtures/nva 와 config 의 compartment 이름 그대로 (+ tests/fixtures 전용 TEST_COMP). compartment 를 바꿔도 테스트는 안 고친다
       compartment_ids = merge(
         { TEST_COMP = "ocid1.compartment.oc1..test" },
+        { for k, _ in yamldecode(file("../../tests/fixtures/nva/compartments.yaml")).compartments : k => "ocid1.compartment.oc1..${lower(k)}" },
         { for k, _ in yamldecode(file("../../config/compartments.yaml")).compartments : k => "ocid1.compartment.oc1..${lower(k)}" }
       )
     }
@@ -29,7 +30,7 @@ override_data {
   target = data.terraform_remote_state.hub
   values = {
     outputs = {
-      drg_ids             = { HUB_DRG = "ocid1.drg.oc1..hub" }
+      drg_ids             = { HUB_DRG = "ocid1.drg.oc1..hub", shared-drg = "ocid1.drg.oc1..shared" }
       drg_route_table_ids = { DRG_SPOKE_RT = "ocid1.drgroutetable.oc1..spoke", DRG_IPSEC_RT = "ocid1.drgroutetable.oc1..ipsec" }
     }
   }
@@ -39,6 +40,53 @@ variables {
   tenancy_ocid    = "ocid1.tenancy.oc1..mock"
   state_bucket    = "mock"
   state_namespace = "mock"
+  config_dir      = "../../tests/fixtures/nva" # NVA 가 있는 hub-spoke 설계
+}
+
+run "prod_applies" {
+  command = apply
+
+  variables {
+    vcn        = "prod"
+    config_dir = "../../config"
+  }
+
+  assert {
+    condition     = length(output.vcn_ids) == 1 && length(output.drg_attachment_ids) == 0
+    error_message = "prod 는 attachment 없는 VCN 1개여야 합니다."
+  }
+}
+
+run "dev_applies" {
+  command = apply
+
+  variables {
+    vcn        = "dev"
+    config_dir = "../../config"
+  }
+
+  assert {
+    condition     = length(output.vcn_ids) == 1 && length(output.drg_attachment_ids) == 0
+    error_message = "dev 는 attachment 없는 VCN 1개여야 합니다."
+  }
+}
+
+run "test_applies" {
+  command = apply
+
+  variables {
+    vcn        = "test"
+    config_dir = "../../config"
+  }
+
+  assert {
+    condition     = length(output.subnet_ids) == 6 && length(output.security_list_ids) == 5 && length(output.drg_attachment_ids) == 1
+    error_message = "test 는 subnet 6, SL 5, attachment 1 이어야 합니다."
+  }
+  assert {
+    condition     = keys(output.gateway_ids) == ["test-igw", "test-nat", "test-sgw"] && output.rule_destinations.vcn["test-private-lb-rt"] == ["10.10.0.0/16"]
+    error_message = "test 는 IGW, NAT, SGW 를 갖고, private LB 는 shared-vcn 으로 돌아가는 경로를 가져야 합니다."
+  }
 }
 
 run "ec_prd_applies" {
@@ -202,6 +250,20 @@ run "spokes_alias_excludes_self" {
   assert {
     condition     = join(",", output.rule_destinations.vcn["A_RT"]) == "10.2.0.0/16,10.3.0.0/16"
     error_message = "A_RT 의 spokes 는 자기 CIDR(10.1)을 빼고 B 의 2개로 펼쳐져야 합니다: ${join(",", output.rule_destinations.vcn["A_RT"])}"
+  }
+}
+
+run "nat_gateway" {
+  command = apply
+
+  variables {
+    vcn        = "a"
+    config_dir = "../../tests/fixtures/spokes"
+  }
+
+  assert {
+    condition     = keys(output.gateway_ids) == ["A_NAT"] && output.rule_destinations.vcn["A_NAT_RT"] == ["0.0.0.0/0"]
+    error_message = "a 는 NAT Gateway(A_NAT) 하나를 갖고, A_NAT_RT 가 0.0.0.0/0 을 그 NAT 로 보내야 합니다."
   }
 }
 
