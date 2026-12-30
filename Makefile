@@ -36,6 +36,7 @@ destroy-all: destroy-mon destroy-nva $(addprefix destroy-,$(SPOKES)) destroy-hub
 # OCI 자격증명 없이 (mock provider). 백엔드 초기화와 별개로 돌릴 수 있다.
 # TF_WORKSPACE=default: 실제 apply 후 선택돼 있는 spoke workspace(ec-prd 등)를 test 가 따라가지 않게 (선택 상태는 안 바뀜)
 test:
+	tests/install.sh
 	tests/launchpad.sh
 	for d in 00-iam 10-hub 20-spoke 30-nva 40-mon; do (cd stacks/$$d && $(TF) init -backend=false -input=false >/dev/null && TF_WORKSPACE=default $(TF) test) || exit 1; done
 

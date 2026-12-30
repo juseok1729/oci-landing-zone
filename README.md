@@ -65,9 +65,10 @@ oci-landing-zone/
 │   ├── compartments/
 │   ├── network/            # VCN, Gateway, DRG, Route table, Security list, NSG, Subnet
 │   └── buckets/
+├── install.sh              # clone, mise 설치, mise trust 를 한 번에 (curl | sh)
 ├── launchpad               # 최초 셋업 (launchpad init)
 ├── mise.toml               # 이 폴더 안에서만 launchpad 를 PATH 에 넣는다
-├── tests/                  # launchpad 테스트, 테스트용 YAML(fixtures/)
+├── tests/                  # install.sh, launchpad 테스트, 테스트용 YAML(fixtures/)
 ├── .env.local              # NVA_PASS (git 에 올리지 않음)
 └── Makefile
 ```
@@ -79,7 +80,10 @@ oci-landing-zone/
 > `backend.hcl` 에는 `key` 를 넣지 않는다 (i.e., stack 마다 `main.tf` 에 고정돼 있다).
 
 ```bash
-mise trust            # 최초 1회. 이 폴더 안에서만 launchpad 명령이 잡힌다
+# 최초 1회. mise 가 없으면 설치하고, 현재 폴더에 clone 한 뒤 mise trust 까지 한다
+curl -fsSL https://raw.githubusercontent.com/juseok1729/oci-landing-zone/main/install.sh | sh
+cd oci-landing-zone
+
 launchpad init        # 최초 1회. state 버킷 생성, backend.hcl 과 terraform.tfvars 작성
 make init             # stack 마다 terraform init
 make apply-iam        # 1. compartment (shared, prod, nonprod)
@@ -100,7 +104,7 @@ make apply-test       # 3. spoke (prod, dev 도 같은 방식. spoke 끼리는 �
 
 마지막 확인에서 `Proceed` 를 고르기 전에는 조회만 한다. 같은 이름의 버킷이 있으면 새로 만들지 않고 재사용하며, Versioning 이 꺼져 있거나 공개된 버킷은 거부한다.
 
-`launchpad` 는 [mise](https://mise.jdx.dev) 가 이 폴더와 하위 폴더에서만 PATH 에 넣는다 (`mise.toml`). 따로 설치하지 않으므로 이름이 같은 다른 도구와 겹치지 않는다. mise 가 없으면 repo 루트에서 `./launchpad init` 으로 실행한다.
+`launchpad` 는 [mise](https://mise.jdx.dev) 가 이 폴더와 하위 폴더에서만 PATH 에 넣는다 (`mise.toml`). 따로 설치하지 않으므로 이름이 같은 다른 도구와 겹치지 않는다. `install.sh` 가 mise 를 새로 설치한 경우에는 셸 설정 파일(e.g., `~/.zshrc`)에 활성화 줄이 들어가고, 새 터미널부터 적용된다. 그 전이나 mise 를 쓰지 않을 때는 repo 루트에서 `./launchpad init` 으로 실행한다.
 
 현재 config 기준 stack 은 아래와 같다. spoke 의 make target 은 `config/vcns` 파일 이름을 따른다.
 
@@ -145,11 +149,12 @@ NVA 를 거치는 hub-spoke 설계(HUB, E-COMMERCE, ERP, MGMT)는 `tests/fixture
 ### 자격증명 없이 테스트
 
 ```bash
-make test        # tests/launchpad.sh, 그리고 stack 마다 terraform init -backend=false && terraform test
+make test        # tests/install.sh, tests/launchpad.sh, 그리고 stack 마다 terraform init -backend=false && terraform test
 ```
 
 | stack | 확인하는 것 |
 | --- | --- |
+| (install) | 가짜 `mise`, `curl` 로 `install.sh` 실행: mise 가 있을 때와 없을 때, 다시 실행, 설치 실패, 이름만 같은 폴더 |
 | (launchpad) | 가짜 `oci` 로 `launchpad init` 실행: 버킷 생성과 재사용, 두 파일의 값, 거절하거나 조회가 실패하면 아무것도 바꾸지 않는지 |
 | 00-iam | `compartments.yaml` 의 compartment 가 모두 만들어지는지 |
 | 10-hub | 실제 `config/` apply (WAF LB 경로, attachment), `tests/fixtures/nva` 의 `hub.yaml` apply 그래프 (subnet 6, RT 7, DRG 1, attachment 1, SL 4, NSG 2, `buckets.yaml` 의 bucket 전부), privateip target, NSG, source_port, `enabled: auto` (NVA IP 유무에 따라 켜짐, 빠짐), 게이트웨이 RT 제약 위반 거부, `spokes` 펼침(`tests/fixtures/spokes`) |
