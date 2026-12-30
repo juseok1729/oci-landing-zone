@@ -3,7 +3,7 @@
 #
 #   RT(sgw)   ── service_gateways.<SGW>.route_table  target: drg / privateip  (OCI 제약)
 #   RT(drga)  ── drg_attachment.route_table          target: sgw / privateip  (OCI 제약)
-#   RT(subnet)── route_tables                        target: igw / sgw / drg / privateip
+#   RT(subnet)── route_tables                        target: igw / nat / sgw / drg / privateip
 #
 # 한 블록에 모두 넣으면  SGW → RT → (target)SGW  같은 순환이 생겨 plan 이 실패한다.
 # subnet ↔ RT 연결은 oci_core_route_table_attachment 로 따로 하므로
@@ -29,6 +29,7 @@ locals {
   # target 문자열 → OCID.  (SGW 를 참조하지 않는 버전 / 참조하는 버전)
   target_ids_base = merge(
     { for k, g in oci_core_internet_gateway.this : "igw:${k}" => g.id },
+    { for k, g in oci_core_nat_gateway.this : "nat:${k}" => g.id },
     { for k, id in local.drg_ids : "drg:${k}" => id },
     { for ref, p in data.oci_core_private_ips.rt_target : "privateip:${ref}" => try(p.private_ips[0].id, null) }
   )

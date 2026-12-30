@@ -2,6 +2,9 @@ A_VCN:
   compartment: TEST_COMP
   cidrs: [10.1.0.0/16]
 
+  nat_gateways:
+    A_NAT: {}
+
   drg_attachment:
     name: A_DRG_ATT
     drg: HUB_DRG
@@ -11,3 +14,7 @@ A_VCN:
       rules:
         - destination: spokes                     # → 자기 10.1 은 빠지고 10.2 + 10.3
           target: drg:HUB_DRG
+    A_NAT_RT:
+      rules:
+        - destination: 0.0.0.0/0
+          target: nat:A_NAT

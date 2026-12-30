@@ -22,6 +22,7 @@ output "nsg_ids" {
 output "gateway_ids" {
   value = merge(
     { for k, g in oci_core_internet_gateway.this : k => g.id },
+    { for k, g in oci_core_nat_gateway.this : k => g.id },
     { for k, g in oci_core_service_gateway.this : k => g.id }
   )
 }

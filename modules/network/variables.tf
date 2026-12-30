@@ -51,6 +51,11 @@ variable "vcns" {
       enabled      = optional(bool, true)
     })), {})
 
+    nat_gateways = optional(map(object({
+      display_name = optional(string)
+      compartment  = optional(string)
+    })), {})
+
     service_gateways = optional(map(object({
       display_name = optional(string)
       compartment  = optional(string)

@@ -31,6 +31,17 @@ locals {
     }
   ]...)
 
+  # ── NAT Gateway ────────────────────────────────────────────
+  nat = merge([
+    for vk, v in var.vcns : {
+      for gk, g in v.nat_gateways : gk => {
+        vcn_key        = vk
+        display_name   = coalesce(g.display_name, gk)
+        compartment_id = lookup(var.compartment_ids, coalesce(g.compartment, v.compartment), coalesce(g.compartment, v.compartment))
+      }
+    }
+  ]...)
+
   # ── Service Gateway ────────────────────────────────────────
   sgw = merge([
     for vk, v in var.vcns : {

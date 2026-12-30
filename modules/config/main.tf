@@ -41,8 +41,9 @@ locals {
     nva_vnic          = ["name", "subnet", "private_ip", "secondary_ips", "skip_source_dest_check", "public_ip"]
     mon_file          = ["mon"]
     mon               = ["compartment", "subnet", "private_ip", "shape", "ocpus", "memory_gb", "availability_domain", "ssh_key_file", "grafana_from", "bastion_from"]
-    vcn               = ["compartment", "display_name", "cidrs", "dns_label", "lock_default_security_list", "internet_gateways", "service_gateways", "drg_attachment", "route_tables", "security_lists", "network_security_groups", "subnets"]
+    vcn               = ["compartment", "display_name", "cidrs", "dns_label", "lock_default_security_list", "internet_gateways", "nat_gateways", "service_gateways", "drg_attachment", "route_tables", "security_lists", "network_security_groups", "subnets"]
     igw               = ["display_name", "compartment", "enabled"]
+    nat               = ["display_name", "compartment"]
     sgw               = ["display_name", "compartment", "services", "route_table"]
     drg_attachment    = ["name", "drg", "route_table", "drg_route_table"]
     gw_route_table    = ["name", "display_name", "compartment", "rules"]
@@ -101,6 +102,7 @@ locals {
         [{ where = "vcns/${f}.yaml > ${vn}", obj = v, kind = "vcn" }],
 
         [for k in try(keys(v.internet_gateways), []) : { where = "vcns/${f}.yaml > ${vn}.internet_gateways.${k}", obj = v.internet_gateways[k], kind = "igw" }],
+        [for k in try(keys(v.nat_gateways), []) : { where = "vcns/${f}.yaml > ${vn}.nat_gateways.${k}", obj = v.nat_gateways[k], kind = "nat" }],
 
         flatten([
           for k in try(keys(v.service_gateways), []) : concat(

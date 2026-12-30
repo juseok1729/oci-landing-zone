@@ -36,6 +36,15 @@ resource "oci_core_internet_gateway" "this" {
   freeform_tags  = var.freeform_tags
 }
 
+resource "oci_core_nat_gateway" "this" {
+  for_each = local.nat
+
+  compartment_id = each.value.compartment_id
+  vcn_id         = oci_core_vcn.this[each.value.vcn_key].id
+  display_name   = each.value.display_name
+  freeform_tags  = var.freeform_tags
+}
+
 # ── Oracle Services Network ──────────────────────────────────
 data "oci_core_services" "all" {}
 

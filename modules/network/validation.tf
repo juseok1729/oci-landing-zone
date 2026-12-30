@@ -14,7 +14,7 @@ locals {
   # route table 종류별로 쓸 수 있는 target (OCI 제약)
   #   https://docs.oracle.com/iaas/Content/Network/Tasks/transitrouting.htm
   rt_allowed_targets = {
-    subnet = ["igw", "sgw", "drg", "privateip"]
+    subnet = ["igw", "nat", "sgw", "drg", "privateip"]
     sgw    = ["drg", "privateip"]
     drga   = ["sgw", "privateip"]
   }
@@ -30,6 +30,7 @@ locals {
     flatten([
       for vk, v in var.vcns : concat(
         [for k, x in v.internet_gateways : { where = "IGW ${k}", ref = x.compartment } if x.compartment != null],
+        [for k, x in v.nat_gateways : { where = "NAT ${k}", ref = x.compartment } if x.compartment != null],
         [for k, x in v.service_gateways : { where = "SGW ${k}", ref = x.compartment } if x.compartment != null],
         [for k, x in v.subnets : { where = "subnet ${k}", ref = x.compartment } if x.compartment != null]
       )
@@ -49,7 +50,7 @@ locals {
     "subnet"              = flatten([for v in var.vcns : keys(v.subnets)])
     "route table"         = [for r in local.rt_raw : r.key]
     "security list / NSG" = flatten([for v in var.vcns : concat(keys(v.security_lists), keys(v.network_security_groups))])
-    "gateway"             = flatten([for v in var.vcns : concat(keys(v.internet_gateways), keys(v.service_gateways))])
+    "gateway"             = flatten([for v in var.vcns : concat(keys(v.internet_gateways), keys(v.nat_gateways), keys(v.service_gateways))])
     "DRG attachment"      = [for v in var.vcns : v.drg_attachment.name if v.drg_attachment != null]
     "DRG route table"     = flatten([for d in var.drgs : keys(d.route_tables)])
   }
@@ -124,11 +125,12 @@ locals {
       (
         startswith(r.target, "ocid1.") ? [] :
         !contains(local.rt_allowed_targets[r.rt_kind], r.kind) ? (
-          contains(["igw", "sgw", "drg", "privateip"], r.kind)
+          contains(["igw", "nat", "sgw", "drg", "privateip"], r.kind)
           ? ["route table ${r.rt_key}: ${local.rt_kind_label[r.rt_kind]} route table 은 ${join(" / ", [for k in local.rt_allowed_targets[r.rt_kind] : "${k}:"])} 만 target 으로 쓸 수 있습니다 (${r.target})"]
-          : ["route table ${r.rt_key}: target '${r.target}' 형식 오류 (igw:/sgw:/drg:/privateip:/ocid1.)"]
+          : ["route table ${r.rt_key}: target '${r.target}' 형식 오류 (igw:/nat:/sgw:/drg:/privateip:/ocid1.)"]
         ) :
         r.kind == "igw" ? (try(local.igw[r.name].vcn_key == r.vcn_key, false) ? [] : ["route table ${r.rt_key}: ${r.target} 이 같은 VCN(${r.vcn_key}) 에 없습니다"]) :
+        r.kind == "nat" ? (try(local.nat[r.name].vcn_key == r.vcn_key, false) ? [] : ["route table ${r.rt_key}: ${r.target} 이 같은 VCN(${r.vcn_key}) 에 없습니다"]) :
         r.kind == "sgw" ? (try(local.sgw[r.name].vcn_key == r.vcn_key, false) ? [] : ["route table ${r.rt_key}: ${r.target} 이 같은 VCN(${r.vcn_key}) 에 없습니다"]) :
         r.kind == "drg" ? (r.name == local.vcn[r.vcn_key].drg_key ? [] : ["route table ${r.rt_key}: ${r.vcn_key} 는 DRG '${r.name}' 에 attach 되어 있지 않습니다 (drg_attachment 확인)"]) :
         (try(local.pip["${r.name}@${r.vcn_key}"].subnet_key != null, false) ? [] : ["route table ${r.rt_key}: ${r.name} 이 들어가는 subnet 이 ${r.vcn_key} 에 없습니다"])
