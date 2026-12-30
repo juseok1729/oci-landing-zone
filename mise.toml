@@ -1,0 +1,3 @@
+# 이 폴더 안에서만 launchpad 명령이 잡히게 한다. 처음 한 번 mise trust 가 필요하다
+[env]
+_.path = ["{{config_root}}"]

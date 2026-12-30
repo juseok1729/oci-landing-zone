@@ -1,7 +1,7 @@
-# cp terraform.tfvars.example terraform.tfvars 후 값 수정 (terraform.tfvars 는 git 에 올리지 않음)
+# launchpad init 이 이 파일로 terraform.tfvars 를 만든다. 직접 만들려면 복사한 뒤 값 수정 (terraform.tfvars 는 git 에 올리지 않음)
 tenancy_ocid       = "ocid1.tenancy.oc1..aaaaexample"
 region             = "ap-seoul-1"
-# home_region      = "ap-seoul-1"
+# home_region        = "ap-seoul-1"
 oci_auth           = "ApiKey"
 oci_config_profile = "DEFAULT"
 

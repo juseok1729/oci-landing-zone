@@ -1,0 +1,289 @@
+#!/usr/bin/env bash
+# OCI landing zone 셋업 CLI. mise.toml 이 이 폴더 안에서만 PATH 에 넣는다 (mise 가 없으면 ./launchpad init).
+# launchpad init: state 버킷을 만들고(있으면 재사용) backend.hcl, terraform.tfvars 를 채운다.
+#   묻는 값은 OCI 프로파일, 버킷을 만들 compartment OCID, 버킷 이름이다. 나머지(tenancy, region, home region, namespace)는 ~/.oci/config 와 OCI 응답에서 읽는다.
+#   마지막 확인 전에는 조회만 한다. 중간에 실패하면 다시 실행한다 (이미 만든 버킷은 재사용한다).
+# shortcut: ApiKey 프로파일만 지원, SecurityToken 이나 InstancePrincipal 을 쓰게 되면 oci --auth 와 두 파일의 auth 값을 추가한다.
+# N.B. macOS 기본 bash 3.2 에서 돌아야 한다: read -i, 소수점 -t, mapfile 을 쓰지 않고, 한글이나 기호 앞의 변수는 ${D}│ 처럼 중괄호로 감싼다.
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+OCI landing zone setup CLI
+
+Usage: launchpad <command>
+
+  init          First-time setup: create the state bucket, write backend.hcl and terraform.tfvars
+  -h, --help    Show this help
+USAGE
+}
+case "$*" in
+  init) ;;
+  -h | --help) usage; exit ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+cd "$(dirname "$0")"
+conf="$HOME/.oci/config"
+
+# ── 화면 ──────────────────────────────────────────────────────
+tty=false; [[ -t 0 && -t 1 ]] && tty=true
+R='' G='' Y='' C='' D='' B='' I='' N=''
+if $tty && [[ -z ${NO_COLOR:-} ]]; then
+  R=$'\e[31m' G=$'\e[32m' Y=$'\e[33m' C=$'\e[36m' D=$'\e[90m' B=$'\e[1m' I=$'\e[46;30m' N=$'\e[0m'
+fi
+tmp=$(mktemp -d) pid=''
+$tty && tty0=$(stty -g)
+cleanup() {
+  [[ -z $pid ]] || kill "$pid" 2>/dev/null || true
+  if $tty; then stty "$tty0"; printf '\e[?25h'; fi
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+# Ctrl+C 도 키로 받는다. -isig 는 read -n 이 다시 켜므로 intr 키를 비운다.  raw [min] [time]
+raw() { ! $tty || stty -icanon -echo intr undef min "${1:-1}" time "${2:-0}"; }
+raw; ! $tty || printf '\e[?25l'
+
+line() { printf '%s\n' "${D}│$N${1:+  $1}"; }
+ok()   { printf '%s\n' "${G}●$N  $1"; }
+warn() { printf '%s\n' "${Y}▲$N  $1"; line; }
+die()  { printf '%s\n' "${R}■$N  $1"; exit 1; }
+done_() { printf '%s\n' "${G}○$N  $1"; line "$D$2$N"; line; }
+# cancel <단계> [값]
+cancel() {
+  printf '%s\n' "${R}■$N  $1"; [[ -z ${2:-} ]] || line "$D$2$N"; line
+  printf '%s\n\n' "${D}└$N  ${R}Setup cancelled$N"
+  exit 130
+}
+erase() { ! $tty || printf '\e[%dA\r\e[J' "$1"; }
+short() { [[ $1 == ocid1.*..* ]] && printf '%s…%s' "${1%%..*}" "${1: -8}" || printf '%s' "$1"; }
+oci_error() { grep -E '"(status|code|message)":' "$tmp/err" || cat "$tmp/err"; }
+show_error() { oci_error | while IFS= read -r l; do line "$D$l$N"; done; }
+
+# 질문이 뜨기 전에 눌린 키가 답이 되지 않게 버린다
+drain() { ! $tty || { raw 0 0; cat >/dev/null; raw; }; }
+
+# 누른 키를 key 에 넣는다: 글자, '' (Enter), '[A' 같은 방향키, esc (Esc 나 Ctrl+C)
+getkey() {
+  local c
+  IFS= read -rsn1 key || die "Input ended before setup finished"
+  case $key in
+    $'\003') key=esc ;;
+    $'\e')
+      key=''
+      while IFS= read -rsn1 -t 1 c && [[ -n $c ]]; do
+        key+=$c
+        [[ $key == O || $c != [A-Za-z~] ]] || break
+      done
+      key=${key:-esc} ;;
+  esac
+}
+
+# choose <변수> <질문> <시작 위치> <값|설명> ...   Enter 는 항상 ● 를 고른다. Space 를 누르기 전에는 ● 가 커서를 따라다닌다
+# shortcut: 스크롤이 없다. 선택지가 터미널 높이를 넘게 되면 추가한다
+choose() {
+  local var=$1 title=$2 cur=$3 pin='' key i mark label hint; shift 3
+  local opts=("$@") n=$#
+  drain
+  while :; do
+    if $tty; then
+      printf '%s\n' "${C}◆$N  $B$title$N"
+      for ((i = 0; i < n; i++)); do
+        label=${opts[i]%%|*} hint=''
+        [[ ${opts[i]} != *'|'* ]] || hint="  $D${opts[i]#*|}$N"
+        mark="${D}○$N"; ((i != ${pin:-$cur})) || mark="${G}●$N"
+        if ((i == cur)); then printf '%s\n' "${C}│$N  ${C}❯$N $mark $label$hint"
+        else printf '%s\n' "${C}│$N    $mark $D$label$N$hint"; fi
+      done
+      printf '%s\n' "${C}└$N  ${D}↑↓ move   Space select   Enter confirm   Esc cancel$N"
+    fi
+    getkey
+    erase $((n + 2))
+    case $key in
+      '[A' | OA) cur=$(((cur + n - 1) % n)) ;;
+      '[B' | OB) cur=$(((cur + 1) % n)) ;;
+      ' ') pin=$cur ;;
+      '' | esc) break ;;
+    esac
+  done
+  label=${opts[${pin:-$cur}]%%|*}
+  [[ $key != esc && $label != Cancel ]] || cancel "$title" "$label"
+  printf -v "$var" '%s' "$label"
+  done_ "$title" "$label"
+}
+
+# text <변수> <질문> [기본값]   OCID 와 버킷 이름에 쓰는 글자만 받는다 (붙여넣을 때 섞인 공백은 버린다)
+text() {
+  local title=$2 def=${3:-} reply='' key shown hint color cols=80
+  ! $tty || cols=$(tput cols)
+  drain
+  while :; do
+    shown="${reply}█" hint="Enter confirm" color=''
+    [[ -n $reply || -z $def ]] || shown=$(short "$def") hint="Enter use default" color=$D
+    ! $tty || printf '%s\n' "${C}◆$N  $B$title$N" "${C}│$N  $color$shown$N" "${C}└$N  $D$hint   Esc cancel$N"
+    getkey
+    erase $((3 + (${#shown} + 2) / cols))
+    case $key in
+      '' | esc) break ;;
+      $'\177' | $'\b') reply=${reply%?} ;;
+      $'\025') reply='' ;; # Ctrl+U
+      [A-Za-z0-9._-]) reply+=$key ;;
+    esac
+  done
+  reply=${reply:-$def}
+  [[ $key != esc ]] || cancel "$title" "$(short "$reply")"
+  printf -v "$1" '%s' "$reply"
+  done_ "$title" "$(short "$reply")"
+}
+
+# spin <메시지> <명령> ...   stdout 은 변수 out, stderr 는 $tmp/err
+spin() {
+  local msg=$1 keys rc=0 i=0 frames=(◒ ◐ ◓ ◑); shift
+  "$@" >"$tmp/out" 2>"$tmp/err" & pid=$!
+  if $tty; then
+    raw 0 1 # 키가 없으면 cat 이 0.1초 뒤 끝난다 (sleep 을 겸한다)
+    while kill -0 "$pid" 2>/dev/null; do
+      printf '\r%s' "$C${frames[i++ % 4]}$N  $msg"; keys=$(cat)
+      [[ $keys != *$'\003'* && $keys != $'\e' ]] || { printf '\r\e[K'; cancel "$msg"; }
+    done
+    printf '\r\e[K'; raw
+  fi
+  wait "$pid" || rc=$?
+  pid=''; out=$(<"$tmp/out")
+  return $rc
+}
+
+# ── 값 읽기, 쓰기 ─────────────────────────────────────────────
+# profile_value <프로파일> <키>   키 하나만 읽는다
+profile_value() {
+  awk -v s="[$1]" -v k="$2" '
+    /^[ \t]*\[/ { gsub(/^[ \t]+|[ \t\r]+$/, ""); found = ($0 == s); next }
+    found { key = $0; sub(/=.*/, "", key); gsub(/[ \t]/, "", key)
+            if (key == k) { sub(/^[^=]*=[ \t]*/, ""); sub(/[ \t\r]+$/, ""); print; exit } }' "$conf"
+}
+# OCI_CLI_REGION 이 있어도 파일에 적을 리전과 같은 곳에 만들도록 --region 을 명시한다
+oci_() { oci --profile "$profile" --region "$region" "$@"; }
+# fill <example> <대상> <키> <값> ...   예시의 주석과 정렬은 두고 값만 바꾼다 (주석 처리된 키는 푼다)
+fill() {
+  local src=$1 dst=$2 body; shift 2
+  body=$(cat "$src")
+  while (($#)); do
+    grep -Eq "^(# *)?$1 *= *\"" <<<"$body" || die "$1 not found in $src"
+    body=$(sed -E "s|^(# *)?($1 *= *)\"[^\"]*\"|\2\"$2\"|" <<<"$body")
+    shift 2
+  done
+  printf '%s\n' "$body" > "$dst"
+  ok "Wrote $dst"
+}
+
+# ── 시작 ──────────────────────────────────────────────────────
+if $tty; then
+  i=0 gray=(252 249 246 243 240 238) # 위에서 아래로 옅어지는 회색 (256색)
+  printf '\n'
+  while IFS= read -r l; do
+    [[ -z $N ]] || printf '\e[38;5;%dm' "${gray[i++]}"
+    printf '%s\n' "$l$N"
+  done <<'LOGO'
+██████╗  █████╗ ██████╗ ███████╗
+██╔══██╗██╔══██╗██╔══██╗██╔════╝
+██████╔╝███████║██║  ██║███████╗
+██╔═══╝ ██╔══██║██║  ██║╚════██║
+██║     ██║  ██║██████╔╝███████║
+╚═╝     ╚═╝  ╚═╝╚═════╝ ╚══════╝
+LOGO
+fi
+printf '\n%s\n' "${D}┌$N  $I oci-landing-zone $N  First-time setup"; line
+for c in oci jq; do command -v "$c" >/dev/null || die "$c is not installed"; done
+[[ -f $conf ]] || die "$conf not found. Run: oci setup config"
+
+files=''
+for f in backend.hcl terraform.tfvars; do [[ ! -e $f ]] || files="${files:+$files, }$f"; done
+if [[ -n $files ]]; then
+  choose answer "Overwrite existing files? ($files)" 1 Overwrite Cancel
+fi
+
+profiles=() start=0
+while IFS= read -r p; do
+  r=$(profile_value "$p" region)
+  if [[ ! $p =~ ^[A-Za-z0-9._-]+$ || -z $r || -z $(profile_value "$p" tenancy) ]]; then
+    warn "Skipped profile [$p]: tenancy or region is missing, or the name has characters other than letters, digits, . _ -"
+    continue
+  fi
+  [[ $p != DEFAULT ]] || start=${#profiles[@]}
+  profiles+=("$p|$r")
+done < <(sed -n 's/^[[:space:]]*\[\(.*\)\].*/\1/p' "$conf")
+((${#profiles[@]})) || die "No usable profile in $conf"
+choose profile "OCI profile" "$start" "${profiles[@]}"
+tenancy=$(profile_value "$profile" tenancy) region=$(profile_value "$profile" region)
+
+parent=$(sed -n 's/^parent_ocid: *"\{0,1\}\(ocid1[^" ]*\).*/\1/p' config/compartments.yaml)
+while :; do
+  text compartment "Compartment OCID for the state bucket" "$parent"
+  [[ $compartment =~ ^ocid1\.(compartment|tenancy)\.[A-Za-z0-9._-]+$ ]] || { warn "Not a valid compartment OCID"; continue; }
+  if spin "Checking compartment" oci_ iam compartment get --compartment-id "$compartment"; then
+    [[ $(jq -r '.data["lifecycle-state"]' <<<"$out") != ACTIVE ]] || break
+    warn "Compartment is not ACTIVE"
+  else
+    show_error
+    warn "Could not read the compartment. Check the OCID, profile and permissions"
+  fi
+done
+compartment_name=$(jq -r '.data.name' <<<"$out")
+
+while :; do
+  text bucket "Bucket name" "$compartment_name-tfstate"
+  [[ $bucket =~ ^[A-Za-z0-9._-]{1,255}$ ]] && break
+  warn "Use 1 to 255 letters, digits, . _ -"
+done
+
+spin "Looking up home region" oci_ iam region-subscription list --tenancy-id "$tenancy" || { show_error; die "Could not look up the home region"; }
+home_region=$(jq -er '.data[] | select(."is-home-region") | ."region-name"' <<<"$out") || die "No home region found"
+
+# 버킷이 없을 때(404)만 새로 만든다. 다른 오류를 '없음'으로 보지 않는다
+exists=true plan="(new: versioning on, private)" start=0
+if ! spin "Checking bucket" oci_ os bucket get --bucket-name "$bucket"; then
+  grep -q '"status": 404' "$tmp/err" || { show_error; die "Could not read the bucket"; }
+  exists=false
+fi
+info=$out
+
+if $exists; then
+  plan="(existing, will be reused)"
+  [[ $(jq -r '.data.versioning' <<<"$info") == Enabled ]] || die "Versioning is off on bucket $bucket. Turn it on and run again"
+  [[ $(jq -r '.data["public-access-type"]' <<<"$info") == NoPublicAccess ]] || die "Bucket $bucket is public. State can hold sensitive values, so it cannot be used"
+  [[ $(jq -r '.data["compartment-id"]' <<<"$info") == "$compartment" ]] || warn "Bucket $bucket is in a different compartment"
+  spin "Checking for existing state" oci_ os object list --bucket-name "$bucket" --prefix lz/ --all || { show_error; die "Could not list objects in the bucket"; }
+  states=$(jq -r '.data[]?.name' <<<"$out")
+  if [[ -n $states ]]; then
+    start=1 # Enter 만 눌러 넘어가지 않게 'Cancel' 에서 시작한다
+    warn "Bucket already holds state: $(paste -sd ' ' - <<<"$states")"
+    warn "If it was not created from this config, apply may delete existing resources"
+  fi
+fi
+
+printf '%s\n' "${G}○$N  Summary"
+line "${D}profile      $N$profile"
+line "${D}tenancy      $N$(short "$tenancy")"
+line "${D}region       $N$region $D(home: $home_region)$N"
+line "${D}compartment  $N$compartment_name $D$(short "$compartment")$N"
+line "${D}bucket       $N$bucket $D$plan$N"
+line "${D}files        ${N}backend.hcl, terraform.tfvars"
+line
+choose answer "Proceed with this setup?" "$start" Proceed Cancel
+
+if ! $exists; then
+  spin "Creating bucket" oci_ os bucket create --compartment-id "$compartment" --name "$bucket" \
+    --versioning Enabled --public-access-type NoPublicAccess || { show_error; die "Could not create the bucket"; }
+  info=$out
+  ok "Created bucket $bucket"
+fi
+namespace=$(jq -er '.data.namespace' <<<"$info") || die "No namespace in the bucket response"
+
+fill backend.hcl.example backend.hcl \
+  bucket "$bucket" namespace "$namespace" region "$region" config_file_profile "$profile"
+fill terraform.tfvars.example terraform.tfvars \
+  tenancy_ocid "$tenancy" region "$region" home_region "$home_region" oci_config_profile "$profile" \
+  state_bucket "$bucket" state_namespace "$namespace"
+line
+printf '%s\n\n' "${D}└$N  Done. Next: ${C}make init$N, then ${C}make plan-iam$N"
