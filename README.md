@@ -7,7 +7,7 @@
 
 **YAML 이 곧 설계서, Terraform 은 그 YAML 을 읽어 리소스로 바꾸는 범용 엔진.**  
 실제 값(CIDR, 이름, 규칙)은 전부 `config/`에 있고, `.tf`코드는 YAML 을 읽어 `for_each`로 리소스를 만드는 역할만 한다.
-즉, 설계서의 구조(compartment HUB / E-COMMERCE / ERP / MGMT, VCN 6개)를 **YAML 만 고쳐서** 운영할 수 있다.
+즉, 설계서의 구조(compartment shared / prod / nonprod, VCN 4개)를 **YAML 만 고쳐서** 운영할 수 있다.
 
 ## Table of contents
 
@@ -43,15 +43,13 @@ oci-landing-zone/
 │   ├── compartments.yaml
 │   ├── drg.yaml            # DRG, DRG route table
 │   ├── buckets.yaml
-│   ├── nvas.yaml           # NVA(VyOS) 인스턴스, VNIC
-│   ├── mon.yaml            # 모니터링 VM (Prometheus, Grafana)
+│   ├── nvas.yaml           # (선택) NVA(VyOS) 인스턴스, VNIC. 예시: tests/fixtures/nva
+│   ├── mon.yaml            # (선택) 모니터링 VM (Prometheus, Grafana). 예시: tests/fixtures/nva
 │   └── vcns/
-│       ├── hub.yaml        # VCN 1개 = 파일 1개 = stack 1개
-│       ├── ec-prd.yaml     # hub 외 파일은 전부 spoke (파일 이름 = workspace 이름 = make target)
-│       ├── ec-dev.yaml
-│       ├── erp-prd.yaml
-│       ├── erp-dev.yaml
-│       └── mgmt.yaml
+│       ├── hub.yaml        # VCN 1개 = 파일 1개 = stack 1개 (shared-vcn. 파일 이름은 hub 고정)
+│       ├── prod.yaml       # hub 외 파일은 전부 spoke (파일 이름 = workspace 이름 = make target)
+│       ├── dev.yaml
+│       └── test.yaml
 ├── stacks/                 # state 를 나눈 실행 단위 (얇은 루트 모듈)
 │   ├── 00-iam/             # compartment (홈 리전)                   state: lz/iam.tfstate
 │   ├── 10-hub/             # DRG, HUB_VCN, bucket 전부               state: lz/hub.tfstate
@@ -67,7 +65,9 @@ oci-landing-zone/
 │   ├── compartments/
 │   ├── network/            # VCN, Gateway, DRG, Route table, Security list, NSG, Subnet
 │   └── buckets/
-├── tests/fixtures/         # 테스트용 YAML
+├── launchpad               # 최초 셋업 (launchpad init)
+├── mise.toml               # 이 폴더 안에서만 launchpad 를 PATH 에 넣는다
+├── tests/                  # launchpad 테스트, 테스트용 YAML(fixtures/)
 ├── .env.local              # NVA_PASS (git 에 올리지 않음)
 └── Makefile
 ```
@@ -75,35 +75,43 @@ oci-landing-zone/
 ## Quick Start
 
 > [!IMPORTANT]
-> state 버킷은 Terraform 이 만들지 않는다. **Versioning 을 활성화한 버킷을 먼저 만들고** 시작한다.
+> state 버킷은 Terraform 이 아니라 `launchpad init` 이 만든다 (Versioning 켬, 비공개). OCI CLI, `jq`, API key 를 쓰는 `~/.oci/config` 프로파일이 필요하다.
 > `backend.hcl` 에는 `key` 를 넣지 않는다 (i.e., stack 마다 `main.tf` 에 고정돼 있다).
 
 ```bash
-cp terraform.tfvars.example terraform.tfvars   # tenancy_ocid, region, profile, state_bucket/namespace
-cp backend.hcl.example backend.hcl             # state 버킷 (미리 생성 + Versioning). key 는 넣지 않음
-
-make init
-make apply-iam        # 1. compartment (HUB, E-COMMERCE, ERP, MGMT)
-make apply-hub        # 2. DRG, DRG route table, HUB_VCN, bucket 전부
-make apply-ec-prd     # 3. spoke (ec-dev, erp-prd, erp-dev, mgmt 도 같은 방식. spoke 끼리는 순서 무관)
-make apply-nva        # 4. NVA (VyOS)
-make configure-nva    # 5. VyOS 설정 (SSH 비밀번호: .env.local 의 NVA_PASS)
-make apply-hub        # 6. hub 의 enabled: auto rule(→ NVA)이 켜진다. 한 줄로: make apply-nva configure-nva apply-hub
-make apply-mon        # 7. 모니터링 VM (Prometheus, Grafana) + Bastion. mgmt, nva 다음
-# 또는 make apply-all  (iam → hub → spoke 전부 → nva → mon. stack 마다 yes 를 묻는다) 뒤에 make configure-nva apply-hub
+mise trust            # 최초 1회. 이 폴더 안에서만 launchpad 명령이 잡힌다
+launchpad init        # 최초 1회. state 버킷 생성, backend.hcl 과 terraform.tfvars 작성
+make init             # stack 마다 terraform init
+make apply-iam        # 1. compartment (shared, prod, nonprod)
+make apply-hub        # 2. DRG, shared-vcn, bucket 전부
+make apply-test       # 3. spoke (prod, dev 도 같은 방식. spoke 끼리는 순서 무관)
+# NVA, 모니터링을 쓰는 구성이면 이어서: make apply-nva configure-nva apply-hub apply-mon
+# make apply-all 은 mon.yaml 이 없으면 마지막 mon 단계에서 멈춘다
 # 삭제: make destroy-all (역순. compartment 는 state 에서만 빠지고 OCI 에 남음. cf. enable_delete = false)
 ```
+
+`launchpad init` 이 묻는 값은 아래 세 가지다. 나머지(tenancy, region, home region, namespace)는 `~/.oci/config` 와 OCI 응답에서 읽는다.
+
+| 질문 | 기본값 |
+| --- | --- |
+| OCI 프로파일 (목록에서 방향키로 이동, Space 로 선택, Enter 로 확정) | `DEFAULT` |
+| 버킷을 만들 compartment OCID | `config/compartments.yaml` 의 `parent_ocid` |
+| 버킷 이름 | `<compartment 이름>-tfstate` |
+
+마지막 확인에서 `Proceed` 를 고르기 전에는 조회만 한다. 같은 이름의 버킷이 있으면 새로 만들지 않고 재사용하며, Versioning 이 꺼져 있거나 공개된 버킷은 거부한다.
+
+`launchpad` 는 [mise](https://mise.jdx.dev) 가 이 폴더와 하위 폴더에서만 PATH 에 넣는다 (`mise.toml`). 따로 설치하지 않으므로 이름이 같은 다른 도구와 겹치지 않는다. mise 가 없으면 repo 루트에서 `./launchpad init` 으로 실행한다.
 
 현재 config 기준 stack 은 아래와 같다. spoke 의 make target 은 `config/vcns` 파일 이름을 따른다.
 
 | VCN 파일 | compartment | CIDR | 실행 |
 | --- | --- | --- | --- |
-| `hub.yaml` | HUB | `10.0.0.0/16` | `make apply-hub` |
-| `ec-prd.yaml` | E-COMMERCE | `10.1.0.0/16` | `make apply-ec-prd` |
-| `ec-dev.yaml` | E-COMMERCE | `10.2.0.0/16` | `make apply-ec-dev` |
-| `mgmt.yaml` | MGMT | `10.3.0.0/16` | `make apply-mgmt` |
-| `erp-prd.yaml` | ERP | `10.4.0.0/16` | `make apply-erp-prd` |
-| `erp-dev.yaml` | ERP | `10.5.0.0/16` | `make apply-erp-dev` |
+| `hub.yaml` | shared | `10.10.0.0/16` | `make apply-hub` |
+| `prod.yaml` | prod | `10.20.0.0/16` | `make apply-prod` |
+| `dev.yaml` | nonprod | `10.30.0.0/16` | `make apply-dev` |
+| `test.yaml` | nonprod | `10.40.0.0/16` | `make apply-test` |
+
+NVA 를 거치는 hub-spoke 설계(HUB, E-COMMERCE, ERP, MGMT)는 `tests/fixtures/nva` 에 있다. 아래 Examples, NVA, 모니터링, 운영시 절의 이름과 대역은 이 설계를 기준으로 쓴다.
 
 > [!TIP]
 > `make apply-*` 는 plan 을 먼저 보여 주고 `yes` 를 기다린다. 따로 `make plan-*` 을 돌릴 필요는 없다.
@@ -137,18 +145,19 @@ make apply-mon        # 7. 모니터링 VM (Prometheus, Grafana) + Bastion. mgmt
 ### 자격증명 없이 테스트
 
 ```bash
-make test        # stack 마다 terraform init -backend=false && terraform test
+make test        # tests/launchpad.sh, 그리고 stack 마다 terraform init -backend=false && terraform test
 ```
 
 | stack | 확인하는 것 |
 | --- | --- |
+| (launchpad) | 가짜 `oci` 로 `launchpad init` 실행: 버킷 생성과 재사용, 두 파일의 값, 거절하거나 조회가 실패하면 아무것도 바꾸지 않는지 |
 | 00-iam | `compartments.yaml` 의 compartment 가 모두 만들어지는지 |
-| 10-hub | 실제 `hub.yaml` apply 그래프 (subnet 6, RT 7, DRG 1, attachment 1, SL 4, NSG 2, `buckets.yaml` 의 bucket 전부), privateip target, NSG, source_port, `enabled: auto` (NVA IP 유무에 따라 켜짐, 빠짐), 게이트웨이 RT 제약 위반 거부, `spokes` 펼침(`tests/fixtures/spokes`) |
-| 20-spoke | ec-prd, ec-dev, erp-prd, erp-dev, mgmt apply (subnet, RT, attachment, NSG 개수, 자기 SGW 와 all-services 경로), hub 파일 선택 거부, 잘못된 YAML(`tests/fixtures/broken`) 거부, `spokes` 에서 자기 대역 제외 |
-| 30-nva | 실제 `nvas.yaml` apply (secondary VNIC 3, secondary IP 1, reserved IP 1, skip source/dest check, public IP), hub 미적용 안내, 잘못된 YAML(`tests/fixtures/broken-nva`) 거부 |
-| 40-mon | 실제 `mon.yaml` apply (mgmt subnet, 고정 IP, 공인 IP 없음, scrape 대상 = NVA trust IP:9100, NSG = Bastion → 22, 3000), nva 미적용 안내, 잘못된 YAML(`tests/fixtures/broken-mon`) 거부 |
+| 10-hub | 실제 `config/` apply (WAF LB 경로, attachment), `tests/fixtures/nva` 의 `hub.yaml` apply 그래프 (subnet 6, RT 7, DRG 1, attachment 1, SL 4, NSG 2, `buckets.yaml` 의 bucket 전부), privateip target, NSG, source_port, `enabled: auto` (NVA IP 유무에 따라 켜짐, 빠짐), 게이트웨이 RT 제약 위반 거부, `spokes` 펼침(`tests/fixtures/spokes`) |
+| 20-spoke | 실제 `config/` 의 prod, dev, test apply, `tests/fixtures/nva` 의 ec-prd, ec-dev, erp-prd, erp-dev, mgmt apply (subnet, RT, attachment, NSG 개수, 자기 SGW 와 all-services 경로), hub 파일 선택 거부, 잘못된 YAML(`tests/fixtures/broken`) 거부, `spokes` 에서 자기 대역 제외, NAT Gateway |
+| 30-nva | `tests/fixtures/nva` 의 `nvas.yaml` apply (secondary VNIC 3, secondary IP 1, reserved IP 1, skip source/dest check, public IP), hub 미적용 안내, 잘못된 YAML(`tests/fixtures/broken-nva`) 거부 |
+| 40-mon | `tests/fixtures/nva` 의 `mon.yaml` apply (mgmt subnet, 고정 IP, 공인 IP 없음, scrape 대상 = NVA trust IP:9100, NSG = Bastion → 22, 3000), nva 미적용 안내, 잘못된 YAML(`tests/fixtures/broken-mon`) 거부 |
 
-다른 stack 의 state 는 테스트에서 `override_data` 로 대신한다. mock `compartment_ids` 는 `config/compartments.yaml` 의 이름을 그대로 쓰고, `tests/fixtures` 는 전용 이름 `TEST_COMP` 를 쓴다.
+다른 stack 의 state 는 테스트에서 `override_data` 로 대신한다. mock `compartment_ids` 는 `config/` 와 `tests/fixtures/nva` 의 `compartments.yaml` 이름을 그대로 쓰고, 나머지 fixture 는 전용 이름 `TEST_COMP` 를 쓴다.
 
 > [!NOTE]
 > `make test` 는 OCI 에 연결하지 않고(mock provider), 선택된 workspace 와 상관없이 `default` workspace 로 돈다.
@@ -252,6 +261,22 @@ make test        # stack 마다 terraform init -backend=false && terraform test
           target: drg:HUB_DRG
 ```
 
+hub 의 NVA 를 거치지 않고 VCN 이 직접 인터넷으로 나가야 하면 (e.g., NVA 없는 구성의 OKE node, pod) 그 VCN 에 NAT Gateway 를 둔다.
+
+```yaml
+# config/vcns/stg.yaml
+  nat_gateways:
+    STG_NAT: {}                             # 공인 IP 는 OCI 가 할당한다 (ephemeral)
+
+  route_tables:
+    STG_RT:
+      rules:
+        - destination: 0.0.0.0/0
+          target: nat:STG_NAT               # private subnet 의 route table 에만 쓴다
+```
+
+NAT Gateway 는 자기 VCN 의 리소스만 쓸 수 있고 (i.e., hub 의 NAT 를 spoke 가 DRG 로 거쳐 쓰지 못한다), VCN 당 기본 한도는 1개다.
+
 > [!NOTE]
 > spoke 마다 SGW 를 두는 이유: OCI 는 요청이 어느 VCN 의 SGW 로 들어왔는지 보므로 IAM network source 로 spoke VCN 별 접근 제어를 할 수 있고,
 > hub 경로 장애가 spoke 의 OCI 서비스 접근으로 번지지 않는다. hub SGW 를 거치는 transit 이 필요하면 (e.g., 본사 → OCI 서비스)
@@ -344,7 +369,7 @@ spoke 를 추가, 삭제해도 이 rule 은 고치지 않는다.
           target: drg:HUB_DRG
 ```
 
-| 쓴 곳 | 쓴 값 | 펼친 결과 (지금 config, 모두 `/16`) |
+| 쓴 곳 | 쓴 값 | 펼친 결과 (`tests/fixtures/nva` 기준, 모두 `/16`) |
 | --- | --- | --- |
 | hub 의 route rule | `spokes` | `10.1`, `10.2`, `10.3`, `10.4`, `10.5` |
 | mgmt 의 route rule | `[10.0.0.0/16, spokes]` | `10.0`, `10.1`, `10.2`, `10.4`, `10.5` |
@@ -411,7 +436,7 @@ make configure-nva
 ```yaml
 STG_VCN:
   compartment: STG                            # compartments.yaml 에도 추가 → make apply-iam 먼저
-  cidrs: [10.6.0.0/16]                        # 다른 VCN 과 겹치지 않게 (지금 10.0 ~ 10.5 사용 중)
+  cidrs: [10.6.0.0/16]                        # 다른 VCN 과 겹치지 않게 (예시 설계는 10.0 ~ 10.5 사용 중)
   dns_label: stg
 
   service_gateways:
@@ -487,7 +512,7 @@ buckets:
 
 > [!NOTE]
 > 테스트는 `config/compartments.yaml` 을 읽으므로 compartment 구성을 바꿔도 테스트는 고치지 않는다.
-> 고칠 곳은 리소스 개수 assert (e.g., hub subnet 6, ec-prd NSG 3) 다. VCN 설계를 바꾸면 `stacks/*/tests/*.tftest.hcl` 의 해당 숫자를 같이 고친다.
+> 고칠 곳은 리소스 개수 assert (e.g., test subnet 6, SL 5) 다. VCN 설계를 바꾸면 `stacks/*/tests/*.tftest.hcl` 의 해당 숫자를 같이 고친다.
 
 ## NVA (VyOS)
 
@@ -579,7 +604,7 @@ terraform -chdir=stacks/40-mon output -raw grafana_tunnel  # 3. 터널 명령 2�
 > NSG 규칙은 목록 **끝에 추가**하면 plan 이 새 규칙 1개 생성으로 끝난다.
 
 근거: oracle/oci provider 의 `ForceNew` 필드 (`core_subnet_resource.go`, `core_vcn_resource.go`).
-SGW, IGW, DRG attachment, bucket 의 재생성 조건은 여기 정리하지 않았으니 plan 의 `-/+` 로 판단한다.
+SGW, IGW, NAT, DRG attachment, bucket 의 재생성 조건은 여기 정리하지 않았으니 plan 의 `-/+` 로 판단한다.
 
 ## YAML 표기법
 
@@ -587,7 +612,7 @@ SGW, IGW, DRG attachment, bucket 의 재생성 조건은 여기 정리하지 않
 
 | 위치 | 종류 | 쓸 수 있는 target |
 | --- | --- | --- |
-| `route_tables:` | subnet 용 | `igw:` `sgw:` `drg:` `privateip:` |
+| `route_tables:` | subnet 용 | `igw:` `nat:` `sgw:` `drg:` `privateip:` |
 | `service_gateways.<SGW>.route_table:` (`name`, `rules`) | Service Gateway 용 | `drg:` `privateip:` |
 | `drg_attachment.route_table:` (`name`, `rules`) | DRG attachment(VCN ingress) 용 | `sgw:` `privateip:` |
 
@@ -599,6 +624,7 @@ RT 를 다른 위치로 옮기면 Terraform 주소가 바뀌어 **삭제 후 재
 | 표기 | 의미 |
 | --- | --- |
 | `igw:HUB_IGW` | 같은 VCN 의 Internet Gateway |
+| `nat:STG_NAT` | 같은 VCN 의 NAT Gateway |
 | `sgw:HUB_SGW` | 같은 VCN 의 Service Gateway |
 | `drg:HUB_DRG` | 이 VCN 이 attach 된 DRG |
 | `privateip:10.0.16.160` | 같은 VCN 안의 Private IP (NVA VIP 등). IP 가 실제로 있어야 함 (`enabled: auto` 면 없을 때 빠짐) |
